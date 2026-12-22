@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Acme HR/IT Helpdesk</title>
+<style>
+ body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem}
+ .msg{padding:.6rem .8rem;border-radius:8px;margin:.5rem 0;white-space:pre-wrap;background:#f1f3f5}
+ .me{background:#dbeafe} small{color:#666}
+ form{display:flex;gap:.5rem} input{flex:1} input,button,select{font:inherit;padding:.5rem}
+</style></head><body>
+<h2>HR/IT Helpdesk</h2>
+<p>Signed in as
+ <select id="user"><option value="E102">E102 - Vikram (employee)</option><option value="E103">E103 - Meera (employee)</option><option value="E101">E101 - Asha (HR admin)</option></select></p>
+<div id="log"></div>
+<form id="form"><input id="q" placeholder="Ask about leave, laptops, VPN..." maxlength="1000" autocomplete="off">
+<button>Send</button><button type="button" id="mic">Speak</button></form>
+<script>
+const $ = id => document.getElementById(id);
+function add(text, cls, note) {
+  const d = document.createElement('div'); d.className = 'msg ' + (cls || ''); d.textContent = text;
+  if (note) { const s = document.createElement('small'); s.textContent = '\n' + note; d.appendChild(s); }
+  $('log').appendChild(d); d.scrollIntoView();
+}
+const note = r => r.blocked ? 'blocked by guardrail' : (r.tools_used.length ? 'tools: ' + r.tools_used.join(', ') : '');
+$('form').onsubmit = async e => {
+  e.preventDefault(); const q = $('q').value.trim(); if (!q) return; $('q').value = ''; add(q, 'me');
+  const r = await (await fetch('/chat', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({question:q, user_id:$('user').value})})).json();
+  r.error ? add(r.error) : add(r.answer, '', note(r));
+};
+// Record raw samples and send 16 kHz mono WAV.
+let rec = null;
+function wav(chunks, rate) {
+  const n = chunks.reduce((a, c) => a + c.length, 0), v = new DataView(new ArrayBuffer(44 + n * 2));
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0,'RIFF'); v.setUint32(4, 36 + n*2, true); str(8,'WAVEfmt '); v.setUint32(16,16,true); v.setUint16(20,1,true);
+  v.setUint16(22,1,true); v.setUint32(24,rate,true); v.setUint32(28,rate*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true);
+  str(36,'data'); v.setUint32(40,n*2,true);
+  let o = 44; for (const c of chunks) for (const x of c) { v.setInt16(o, Math.max(-1, Math.min(1, x)) * 32767, true); o += 2; }
+  return new Blob([v.buffer], {type:'audio/wav'});
+}
+async function stop() {
+  const r = rec; rec = null; clearTimeout(r.timer); $('mic').textContent = 'Speak';
+  r.stream.getTracks().forEach(t => t.stop()); r.node.disconnect(); await r.ctx.close();
+  const form = new FormData(); form.append('audio', wav(r.chunks, r.ctx.sampleRate), 'q.wav'); form.append('user_id', $('user').value);
+  const res = await (await fetch('/voice', {method:'POST', body:form})).json();
+  if (res.error) return add(res.error);
+  add(res.question, 'me', 'spoken'); add(res.answer, '', note(res));
+  new Audio('data:audio/wav;base64,' + res.audio).play();
+}
+$('mic').onclick = async () => {
+  if (rec) return stop();
+  const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+  const ctx = new AudioContext({sampleRate:16000}), node = ctx.createScriptProcessor(4096,1,1), chunks = [];
+  node.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  ctx.createMediaStreamSource(stream).connect(node); node.connect(ctx.destination);
+  rec = {stream, ctx, node, chunks, timer: setTimeout(stop, 29000)}; $('mic').textContent = 'Stop';
+};
+</script></body></html>

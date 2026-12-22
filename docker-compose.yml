@@ -1,0 +1,29 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres   # local demo only
+      POSTGRES_DB: helpdesk
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d helpdesk"]
+      interval: 3s
+      retries: 20
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      # ingestion needs write access to policy_chunks
+      ADMIN_DATABASE_URL: postgresql://postgres:postgres@db:5432/helpdesk
+      # RAG reads and the MCP server use a least-privilege role
+      DATABASE_URL: postgresql://helpdesk_app:app@db:5432/helpdesk
+    volumes:
+      - ./README.md:/srv/README.md   # so run_eval can write its results back
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
